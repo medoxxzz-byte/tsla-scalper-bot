@@ -436,3 +436,35 @@ def test_environment_does_not_claim_unavailable_pullback_or_option_spread():
     assert "Pullback منظم" in message
     assert "سبريد العقد" not in message
     assert "محفز مع الاتجاه" in message
+
+
+def test_frame_display_falls_back_to_values_already_present_in_reasons():
+    from pressure_radar_alerts import format_pressure_message
+
+    data = payload("BULL_PRESSURE", 15060)
+    data.update({
+        "m5": None,
+        "m3": "غير متاح",
+        "m1": None,
+        "reasons": "5m=bull/3m=mixed/1m=bull/RV15=1.54",
+    })
+    message = format_pressure_message(data)
+
+    assert "🧭 الفريمات: 5د=bull | 3د=mixed | 1د=bull" in message
+    assert "🌍 البيئة: <b>مناسبة للمراقبة</b>" in message
+
+
+def test_frame_display_stays_unavailable_when_direct_and_reason_values_are_missing():
+    from pressure_radar_alerts import format_pressure_message
+
+    data = payload("WAIT", 15075)
+    data.update({
+        "m5": None,
+        "m3": None,
+        "m1": None,
+        "reasons": "RV15=0.70",
+    })
+    message = format_pressure_message(data)
+
+    assert "🧭 الفريمات: 5د=غير متاح | 3د=غير متاح | 1د=غير متاح" in message
+    assert "🌍 البيئة: <b>غير مناسبة حاليًا</b>" in message

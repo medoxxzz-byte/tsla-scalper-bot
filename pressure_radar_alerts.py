@@ -107,6 +107,25 @@ def _relative_volume(data: dict[str, Any]) -> float | None:
     return _as_float(match.group(1)) if match else None
 
 
+def _frame_value(data: dict[str, Any], frame_key: str, field_name: str) -> str:
+    """Use a direct frame field, or the same frame value already present in reasons."""
+    direct = data.get(field_name)
+    if direct not in (None, "") and str(direct).strip().lower() not in {
+        "غير متاح",
+        "n/a",
+        "na",
+        "none",
+    }:
+        return str(direct)
+    reasons = str(data.get("reasons", ""))
+    match = re.search(
+        rf"(?:^|/)\s*{re.escape(frame_key)}\s*=\s*([^/]+)",
+        reasons,
+        re.IGNORECASE,
+    )
+    return match.group(1).strip() if match else "غير متاح"
+
+
 def _monitoring_value(data: dict[str, Any], alert_id: str) -> float | None:
     if alert_id == "BULLISH_BREAKOUT":
         return _as_float(data.get("resistance_level"))
@@ -128,8 +147,8 @@ def _monitoring_value(data: dict[str, Any], alert_id: str) -> float | None:
 def _opportunity_environment(data: dict[str, Any]) -> tuple[str, str, str, str]:
     """Classify the observable environment; never turn it into an entry signal."""
     state = str(data.get("state") or data.get("radar_state", "")).upper()
-    m5_bias = _frame_bias(data.get("m5"))
-    m1_bias = _frame_bias(data.get("m1"))
+    m5_bias = _frame_bias(_frame_value(data, "5m", "m5"))
+    m1_bias = _frame_bias(_frame_value(data, "1m", "m1"))
     rvol = _relative_volume(data)
     alert_id = str(data.get("alert_id", "")).upper()
     level = _monitoring_value(data, alert_id)
@@ -300,9 +319,9 @@ def format_pressure_message(
     score = data.get("score", "-")
     bull_score = data.get("bull_score", "-")
     bear_score = data.get("bear_score", "-")
-    m5 = data.get("m5", "غير متاح")
-    m3 = data.get("m3", "غير متاح")
-    m1 = data.get("m1", "غير متاح")
+    m5 = _frame_value(data, "5m", "m5")
+    m3 = _frame_value(data, "3m", "m3")
+    m1 = _frame_value(data, "1m", "m1")
     rv3 = data.get("rv3", "غير متاح")
     if alert_id == "BULLISH_BREAKOUT":
         watch_value = data.get("resistance_level")

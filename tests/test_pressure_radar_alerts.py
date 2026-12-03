@@ -360,3 +360,79 @@ def test_relative_volume_and_cmf_are_described_as_activity_not_footprint():
     assert "شراءً أو بيعًا مؤكدًا" in message or "الحجم النسبي وحده" in message
     assert "Footprint" not in message
     assert "Delta" not in message
+
+
+def test_environment_is_ready_for_monitoring_only_when_direction_activity_and_place_align():
+    from pressure_radar_alerts import format_pressure_message
+
+    data = payload("BULL_PRESSURE", 15000)
+    data.update({
+        "m5": "bull",
+        "m1": "bull",
+        "bull_score": 2,
+        "watch_level": 386.0,
+        "reasons": "5m=bull/3m=compressed/1m=bull/RV15=1.70",
+    })
+    message = format_pressure_message(data)
+
+    assert "🌍 البيئة: <b>مناسبة للمراقبة</b>" in message
+    assert "الاتجاه: صاعد" in message
+    assert "النشاط: مرتفع نسبيًا (RV15=1.70)" in message
+    assert "حالة المكان: متاح للمراجعة" in message
+    assert "لا يوجد دخول تلقائي" in message
+
+
+def test_environment_is_in_preparation_when_place_is_missing_even_with_activity():
+    from pressure_radar_alerts import format_pressure_message
+
+    data = payload("BULL_PRESSURE", 15015)
+    data.update({
+        "m5": "bull",
+        "m1": "bull",
+        "bull_score": 2,
+        "watch_level": None,
+        "support_level": None,
+        "resistance_level": None,
+        "reasons": "5m=bull/3m=compressed/1m=bull/RV15=1.70",
+    })
+    message = format_pressure_message(data)
+
+    assert "🌍 البيئة: <b>قيد التجهيز</b>" in message
+    assert "مستوى المراقبة غير متاح" in message
+    assert "ينقصها المكان" in message
+
+
+def test_environment_is_not_suitable_when_activity_is_weak_or_frames_conflict():
+    from pressure_radar_alerts import format_pressure_message
+
+    data = payload("WAIT", 15030)
+    data.update({
+        "m5": "bull",
+        "m1": "mixed",
+        "bull_score": 0,
+        "bear_score": 0,
+        "watch_level": 386.0,
+        "reasons": "5m=bull/3m=mixed/1m=mixed/RV15=0.44",
+    })
+    message = format_pressure_message(data)
+
+    assert "🌍 البيئة: <b>غير مناسبة حاليًا</b>" in message
+    assert "النشاط: ضعيف نسبيًا (RV15=0.44)" in message
+    assert "لا تبحث عن دخول الآن" in message
+
+
+def test_environment_does_not_claim_unavailable_pullback_or_option_spread():
+    from pressure_radar_alerts import format_pressure_message
+
+    data = payload("BULL_PRESSURE", 15045)
+    data.update({
+        "m5": "bull",
+        "m1": "bull",
+        "watch_level": 386.0,
+        "reasons": "5m=bull/3m=compressed/1m=bull/RV15=1.45",
+    })
+    message = format_pressure_message(data)
+
+    assert "Pullback منظم" in message
+    assert "سبريد العقد" not in message
+    assert "محفز مع الاتجاه" in message

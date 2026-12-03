@@ -7,6 +7,7 @@ state transitions from the Pine radar to the existing Telegram sender.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import re
 from threading import Lock
 from typing import Any, Callable
 
@@ -83,6 +84,87 @@ def _alert_arabic(alert_id: str) -> str:
         "SUPPORT_RECOVERY": "استرداد الدعم",
         "BULLISH_IMPROVEMENT": "تحسن صاعد",
     }.get(alert_id, alert_id or "حالة عامة")
+
+
+def _frame_bias(value: Any) -> str | None:
+    """Normalize the existing frame labels without adding a new indicator."""
+    text = str(value or "").strip().lower()
+    if any(token in text for token in ("bull", "صاعد", "شراء")):
+        return "bull"
+    if any(token in text for token in ("bear", "هابط", "بيع")):
+        return "bear"
+    return None
+
+
+def _relative_volume(data: dict[str, Any]) -> float | None:
+    """Read the existing RVOL field, falling back to the existing reasons text."""
+    for key in ("relative_volume", "rv15", "rvol"):
+        value = _as_float(data.get(key))
+        if value is not None:
+            return value
+    reasons = str(data.get("reasons", ""))
+    match = re.search(r"(?:RV15|RVOL)\s*=\s*(-?\d+(?:\.\d+)?)", reasons, re.IGNORECASE)
+    return _as_float(match.group(1)) if match else None
+
+
+def _monitoring_value(data: dict[str, Any], alert_id: str) -> float | None:
+    if alert_id == "BULLISH_BREAKOUT":
+        return _as_float(data.get("resistance_level"))
+    if alert_id in {
+        "SUPPORT_MONITOR",
+        "EARLY_BULLISH_CONFIRMATION",
+        "SUPPORT_SENSITIVITY",
+        "SUPPORT_FAILURE",
+        "SUPPORT_RECOVERY",
+    }:
+        return _as_float(data.get("support_level"))
+    for key in ("watch_level", "support_level", "resistance_level"):
+        value = _as_float(data.get(key))
+        if value is not None:
+            return value
+    return None
+
+
+def _opportunity_environment(data: dict[str, Any]) -> tuple[str, str, str, str]:
+    """Classify the observable environment; never turn it into an entry signal."""
+    state = str(data.get("state") or data.get("radar_state", "")).upper()
+    m5_bias = _frame_bias(data.get("m5"))
+    m1_bias = _frame_bias(data.get("m1"))
+    rvol = _relative_volume(data)
+    alert_id = str(data.get("alert_id", "")).upper()
+    level = _monitoring_value(data, alert_id)
+    score = _as_float(data.get("bull_score" if m5_bias == "bull" else "bear_score"))
+    trend_known = m5_bias in {"bull", "bear"}
+    aligned = trend_known and m1_bias == m5_bias
+    opposed = trend_known and m1_bias is not None and m1_bias != m5_bias
+    active = rvol is not None and rvol >= 1.3
+    weak_activity = rvol is not None and rvol < 0.8
+    state_matches = (m5_bias == "bull" and state == "BULL_PRESSURE") or (
+        m5_bias == "bear" and state == "BEAR_PRESSURE"
+    )
+
+    if trend_known and aligned and active and level is not None and score is not None and score >= 2 and state_matches:
+        label = "مناسبة للمراقبة"
+        decision = "افتح الشارت وابحث عن Pullback منظم ثم محفز مع الاتجاه؛ لا يوجد دخول تلقائي."
+    elif opposed or weak_activity or not trend_known or state == "WAIT" and not active:
+        label = "غير مناسبة حاليًا"
+        decision = "لا تبحث عن دخول الآن؛ انتظر اتجاهًا أوضح ونشاطًا مع المكان المناسب."
+    else:
+        label = "قيد التجهيز"
+        decision = "راقب فقط؛ ينقصها المكان أو التوافق أو عودة الدفع قبل البحث عن فرصة."
+
+    direction_text = {
+        "bull": "صاعد",
+        "bear": "هابط",
+        None: "غير واضح",
+    }[m5_bias]
+    activity_text = "غير متاح" if rvol is None else (
+        f"مرتفع نسبيًا (RV15={rvol:.2f})" if rvol >= 1.3 else
+        f"ضعيف نسبيًا (RV15={rvol:.2f})" if rvol < 0.8 else
+        f"طبيعي/متوسط (RV15={rvol:.2f})"
+    )
+    place_text = "متاح للمراجعة" if level is not None else "غير مثبت — مستوى المراقبة غير متاح"
+    return label, direction_text, activity_text, f"{place_text} | {decision}"
 
 
 def _pressure_context_key(data: dict[str, Any]) -> str | None:
@@ -242,6 +324,11 @@ def format_pressure_message(
     invalidation = data.get("invalidation", "غير متاح")
     reasons = str(data.get("reasons", "غير متاحة"))
     market_context, manual_action = _market_context(data, previous_observation)
+    environment_label, environment_direction, environment_activity, environment_place = (
+        _opportunity_environment(data)
+    )
+    environment_decision = environment_place.split(" | ", 1)[-1]
+    environment_place_only = environment_place.split(" | ", 1)[0]
     cycle_line = ""
     if data.get("cycle_id") is not None and data.get("attempt_id") is not None:
         cycle_line = f"🔁 الدورة: <code>C{data['cycle_id']}</code> | المحاولة: <code>A{data['attempt_id']}</code>\n"
@@ -269,6 +356,10 @@ def format_pressure_message(
         f"📊 الدرجات: Bull={bull_score}/3 | Bear={bear_score}/3 | RV3={rv3}\n"
         f"🧪 القراءة: <code>{reasons}</code>\n"
         f"🧠 السياق: {market_context}\n"
+        f"🌍 البيئة: <b>{environment_label}</b> | الاتجاه: {environment_direction}\n"
+        f"⚡ النشاط: {environment_activity}\n"
+        f"📍 حالة المكان: {environment_place_only}\n"
+        f"🎯 قرار الرادار: {environment_decision}\n"
         f"📍 مستوى المراقبة: <code>{level}</code>\n"
         f"⚠️ الإلغاء: {invalidation}\n"
         "━━━━━━━━━━━━━━\n"
